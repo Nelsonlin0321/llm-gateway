@@ -21,8 +21,6 @@ export async function mintTestChildApiKey(
   const issuedAt = Math.trunc(payload.issued_at);
   const claims: Record<string, unknown> = {
     key_id: payload.key_id,
-    name: payload.name,
-    creator_id: payload.creator_id,
     issued_at: issuedAt,
   };
 
