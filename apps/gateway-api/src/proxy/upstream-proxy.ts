@@ -162,6 +162,7 @@ export async function handleUpstreamProxy(
     return await instrumentUpstreamResponse(upstream, {
       isStream: ctx.isStream,
       startedAtMs,
+      requestedModelAlias: ctx.requestedModelAlias,
       onComplete: (capture) => {
         emitWithResponse(toResponseCapture(requestId, startedAt, capture));
       },

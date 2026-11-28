@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openaiCompatibleProviders } from "../scripts/providers.js";
 import { mintTestChildApiKey } from "./child-keys/mint-test-key.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -11,6 +10,8 @@ const baseUrl = (process.env.PROXY_BASE_URL ?? "http://localhost:8080").replace(
   /\/$/,
   "",
 );
+const modelsEndpoint = `${baseUrl}/openai/v1/models`;
+const chatEndpoint = `${baseUrl}/openai/v1/chat/completions`;
 const payloadPath = join(__dirname, "fixtures", "sample-payload.json");
 
 type ChatPayload = {
@@ -20,6 +21,10 @@ type ChatPayload = {
   temperature?: number;
   stream?: boolean;
   stream_options?: unknown;
+};
+
+type ModelsListResponse = {
+  data?: unknown;
 };
 
 export function getLiveTestSkipReason(): string | undefined {
@@ -45,35 +50,97 @@ export async function getLiveChildApiKey(): Promise<string> {
   const issuedAt = Math.floor(Date.now() / 1000);
   return mintTestChildApiKey({
     key_id: "live-test-key",
-    name: "live-test",
-    creator_id: "live-test-creator",
     issued_at: issuedAt,
   });
 }
 
-export function getProviderIds(): string[] {
-  const requested = process.env.PROXY_TEST_PROVIDERS;
-  const providerIds = Object.keys(openaiCompatibleProviders);
+/**
+ * Model ids from `GET /openai/v1/models`.
+ * `PROXY_TEST_PROVIDERS` still narrows the list to those provider prefixes.
+ */
+export async function listOpenAiModels(): Promise<string[]> {
+  const childApiKey = await getLiveChildApiKey();
+  const response = await fetch(modelsEndpoint, {
+    method: "GET",
+    headers: {
+      authorization: `Bearer ${childApiKey}`,
+    },
+  });
+  const rawText = await response.text();
 
-  if (!requested) {
-    return providerIds;
+  assert.ok(
+    response.ok,
+    `Expected success from GET /openai/v1/models, got ${response.status} ${response.statusText}: ${rawText}`,
+  );
+
+  let body: ModelsListResponse;
+  try {
+    body = JSON.parse(rawText) as ModelsListResponse;
+  } catch {
+    assert.fail(`Expected JSON from GET /openai/v1/models, got: ${rawText}`);
+  }
+
+  assert.ok(
+    Array.isArray(body.data),
+    `Expected data array from GET /openai/v1/models, got: ${rawText}`,
+  );
+
+  const modelIds = body.data
+    .map((item) => {
+      if (!item || typeof item !== "object" || !("id" in item)) {
+        return "";
+      }
+
+      const id = (item as { id?: unknown }).id;
+      return typeof id === "string" ? id.trim() : "";
+    })
+    .filter((id) => id !== "");
+
+  const uniqueModelIds = [...new Set(modelIds)];
+  const selected = filterByRequestedProviders(uniqueModelIds);
+
+  assert.ok(
+    selected.length > 0,
+    "GET /openai/v1/models returned no models to test",
+  );
+
+  return selected;
+}
+
+function filterByRequestedProviders(modelIds: string[]): string[] {
+  const requested = process.env.PROXY_TEST_PROVIDERS;
+  if (!requested?.trim()) {
+    return modelIds;
   }
 
   const selected = requested
     .split(",")
     .map((providerId) => providerId.trim())
     .filter(Boolean);
+
+  if (selected.length === 0) {
+    return modelIds;
+  }
+
+  const availableProviders = new Set(
+    modelIds
+      .map((modelId) => modelId.split("/")[0] ?? "")
+      .filter((providerId) => providerId !== ""),
+  );
   const unknown = selected.filter(
-    (providerId) => !providerIds.includes(providerId),
+    (providerId) => !availableProviders.has(providerId),
   );
 
   assert.deepEqual(
     unknown,
     [],
-    `Unknown provider ids in PROXY_TEST_PROVIDERS: ${unknown.join(", ")}`,
+    `Unknown provider ids in PROXY_TEST_PROVIDERS: ${unknown.join(", ")}. Available: ${[...availableProviders].join(", ")}`,
   );
 
-  return selected;
+  const selectedProviders = new Set(selected);
+  return modelIds.filter((modelId) =>
+    selectedProviders.has(modelId.split("/")[0] ?? ""),
+  );
 }
 
 export async function loadPayloadTemplate(): Promise<
@@ -83,12 +150,6 @@ export async function loadPayloadTemplate(): Promise<
   const payload = JSON.parse(payloadRaw) as ChatPayload;
   const { model: _sampleModel, ...payloadTemplate } = payload;
   return payloadTemplate;
-}
-
-function buildModel(providerId: string): string {
-  const provider = openaiCompatibleProviders[providerId];
-  assert.ok(provider, `Unknown provider "${providerId}"`);
-  return `${providerId}/${provider.exampleModel}`;
 }
 
 function getAssistantContent(body: unknown): string | null {
@@ -148,25 +209,23 @@ async function readStreamBody(response: Response): Promise<{
   return { text, firstChunkMs };
 }
 
-export async function runJsonProviderTest(
-  providerId: string,
+export async function runJsonModelTest(
+  model: string,
   payloadTemplate: Omit<ChatPayload, "model">,
 ): Promise<{
   model: string;
   status: number;
   latencyMs: number;
 }> {
-  const model = buildModel(providerId);
   const payload: ChatPayload = {
     ...payloadTemplate,
     model,
     stream: false,
   };
-  const endpoint = `${baseUrl}/openai/v1/chat/completions`;
   const childApiKey = await getLiveChildApiKey();
 
   const started = Date.now();
-  const response = await fetch(endpoint, {
+  const response = await fetch(chatEndpoint, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -179,23 +238,23 @@ export async function runJsonProviderTest(
 
   assert.ok(
     response.headers.get("content-type")?.includes("application/json"),
-    `Expected JSON response for ${providerId}, got ${response.headers.get("content-type") ?? "(missing)"}`,
+    `Expected JSON response for ${model}, got ${response.headers.get("content-type") ?? "(missing)"}`,
   );
 
   let body: unknown;
   try {
     body = JSON.parse(rawText);
   } catch {
-    assert.fail(`Expected JSON body for ${providerId}, got: ${rawText}`);
+    assert.fail(`Expected JSON body for ${model}, got: ${rawText}`);
   }
 
   assert.ok(
     response.ok,
-    `Expected success for ${providerId}, got ${response.status} ${response.statusText}: ${rawText}`,
+    `Expected success for ${model}, got ${response.status} ${response.statusText}: ${rawText}`,
   );
   assert.ok(
     getAssistantContent(body) !== null,
-    `Expected assistant message content for ${providerId}, got: ${rawText}`,
+    `Expected assistant message content for ${model}, got: ${rawText}`,
   );
 
   return {
@@ -205,8 +264,8 @@ export async function runJsonProviderTest(
   };
 }
 
-export async function runStreamProviderTest(
-  providerId: string,
+export async function runStreamModelTest(
+  model: string,
   payloadTemplate: Omit<ChatPayload, "model">,
 ): Promise<{
   model: string;
@@ -214,17 +273,15 @@ export async function runStreamProviderTest(
   firstChunkMs?: number;
   totalDurationMs: number;
 }> {
-  const model = buildModel(providerId);
   const payload: ChatPayload = {
     ...payloadTemplate,
     model,
     stream: true,
   };
-  const endpoint = `${baseUrl}/openai/v1/chat/completions`;
   const childApiKey = await getLiveChildApiKey();
 
   const started = Date.now();
-  const response = await fetch(endpoint, {
+  const response = await fetch(chatEndpoint, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -237,16 +294,13 @@ export async function runStreamProviderTest(
 
   assert.ok(
     response.headers.get("content-type")?.includes("text/event-stream"),
-    `Expected event stream for ${providerId}, got ${response.headers.get("content-type") ?? "(missing)"}`,
+    `Expected event stream for ${model}, got ${response.headers.get("content-type") ?? "(missing)"}`,
   );
   assert.ok(
     response.ok,
-    `Expected success for ${providerId}, got ${response.status} ${response.statusText}: ${text}`,
+    `Expected success for ${model}, got ${response.status} ${response.statusText}: ${text}`,
   );
-  assert.ok(
-    text.trim() !== "",
-    `Expected non-empty stream body for ${providerId}`,
-  );
+  assert.ok(text.trim() !== "", `Expected non-empty stream body for ${model}`);
 
   return {
     model,

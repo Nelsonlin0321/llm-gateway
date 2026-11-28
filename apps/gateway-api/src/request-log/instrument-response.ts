@@ -1,3 +1,4 @@
+import { rewriteResponseModel } from "../shared/rewrite-response-model.js";
 import {
   parseErrorFieldsFromJsonText,
   parseErrorFieldsFromSseText,
@@ -31,6 +32,8 @@ export type InstrumentedResponseCapture = {
 export type InstrumentResponseOptions = {
   isStream: boolean;
   startedAtMs: number;
+  /** Client-facing `provider/alias`; replaces upstream `model` in the body. */
+  requestedModelAlias?: string;
   /**
    * Called once the full response body has been observed (JSON fully read,
    * or SSE stream closed / errored). Must not throw into the client path.
@@ -99,6 +102,17 @@ async function instrumentJsonResponse(
     bodyText = "";
   }
 
+  if (options.requestedModelAlias) {
+    const rewritten = rewriteResponseModel(
+      bodyText,
+      options.requestedModelAlias,
+    );
+    if (rewritten !== bodyText) {
+      headers.delete("content-length");
+      bodyText = rewritten;
+    }
+  }
+
   const completedAt = new Date();
   const durationMs = Math.max(0, completedAt.getTime() - options.startedAtMs);
   const errors = parseErrorFieldsFromJsonText(bodyText, upstream.status);
@@ -149,7 +163,13 @@ function instrumentSseResponse(
     });
   }
 
+  const alias = options.requestedModelAlias;
+  if (alias) {
+    headers.delete("content-length");
+  }
+
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let capturedText = "";
   let firstTokenMs: number | undefined;
   let streamChunkCount = 0;
@@ -167,9 +187,10 @@ function instrumentSseResponse(
 
     const tail = decoder.decode();
     if (tail) {
+      const text = alias ? rewriteResponseModel(tail, alias) : tail;
       capturedText = appendWithLimit(
         capturedText,
-        tail,
+        text,
         STREAM_BUFFER_MAX_CHARS,
       );
     }
@@ -207,7 +228,8 @@ function instrumentSseResponse(
           firstTokenMs = Math.max(0, Date.now() - options.startedAtMs);
         }
         if (value) {
-          const text = decoder.decode(value, { stream: true });
+          const decoded = decoder.decode(value, { stream: true });
+          const text = alias ? rewriteResponseModel(decoded, alias) : decoded;
           if (text) {
             capturedText = appendWithLimit(
               capturedText,
@@ -215,7 +237,24 @@ function instrumentSseResponse(
               STREAM_BUFFER_MAX_CHARS,
             );
           }
-          await writer.write(value);
+          if (alias) {
+            if (text) {
+              await writer.write(encoder.encode(text));
+            }
+          } else {
+            await writer.write(value);
+          }
+        }
+      }
+      if (alias) {
+        const tail = rewriteResponseModel(decoder.decode(), alias);
+        if (tail) {
+          capturedText = appendWithLimit(
+            capturedText,
+            tail,
+            STREAM_BUFFER_MAX_CHARS,
+          );
+          await writer.write(encoder.encode(tail));
         }
       }
       await writer.close();

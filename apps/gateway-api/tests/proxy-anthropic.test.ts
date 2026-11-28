@@ -140,10 +140,17 @@ test("proxyToAnthropic builds proxy context and emits response log", async () =>
     },
     createUpstreamProxyHandler({
       forwardUpstream: async () =>
-        new Response(JSON.stringify({ id: "msg_1", type: "message" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            id: "msg_1",
+            type: "message",
+            model: "MiniMax-M3",
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
       emitRequestLog: async (input) => {
         emitted = input;
         captureResolve();
@@ -169,7 +176,11 @@ test("proxyToAnthropic builds proxy context and emits response log", async () =>
   });
 
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { id: "msg_1", type: "message" });
+  assert.deepEqual(await response.json(), {
+    id: "msg_1",
+    type: "message",
+    model: "minimax/MiniMax-M3",
+  });
   assert.ok(capturedContext);
   assert.equal(capturedContext.gatewayPath, "/anthropic/v1/messages");
   assert.equal(capturedContext.httpMethod, "POST");
