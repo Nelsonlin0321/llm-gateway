@@ -191,7 +191,7 @@ bun run deploy
 2. Body `model` is parsed as `provider/alias`.  
 3. Creator-scoped provider + model rows are loaded.  
 4. Request is rewritten (`model` → upstream name) and sent with the **decrypted master** key.  
-5. Response is returned; a request-log event is emitted to Redis asynchronously.
+5. Response `model` is rewritten to the requested `provider/alias`; a request-log event is emitted to Redis asynchronously.
 
 ```
 POST /openai/v1/chat/completions
@@ -205,6 +205,9 @@ Authorization: Bearer sk_…
  POST https://api.deepseek.com/v1/chat/completions
  Authorization: Bearer <master key>
  { "model": "<upstream model id>", ... }
+        │
+        ▼
+ client response { "model": "deepseek/chat", ... }
 ```
 
 ---

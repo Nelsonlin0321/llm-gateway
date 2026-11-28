@@ -78,7 +78,11 @@ test("proxyToOpenai forwards requests and emits response log fields", async () =
         forwardedUrl = url;
         forwardedInit = init;
         return new Response(
-          JSON.stringify({ id: "chatcmpl-1", choices: [] }),
+          JSON.stringify({
+            id: "chatcmpl-1",
+            model: "gpt-5.4-mini",
+            choices: [],
+          }),
           {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -157,6 +161,7 @@ test("proxyToOpenai forwards requests and emits response log fields", async () =
   assert.equal(response.headers.get("x-request-id"), "req-client-1");
   assert.deepEqual(await response.json(), {
     id: "chatcmpl-1",
+    model: "db-openai/gateway-alias",
     choices: [],
   });
   assert.equal(forwardedUrl, "https://example.com/v1/chat/completions");
@@ -232,7 +237,9 @@ test("proxyToOpenai instruments SSE and emits first_token_ms", async () => {
           start(controller) {
             const enc = new TextEncoder();
             controller.enqueue(
-              enc.encode('data: {"id":"chatcmpl-sse","choices":[]}\n\n'),
+              enc.encode(
+                'data: {"id":"chatcmpl-sse","model":"gpt-5.4-mini","choices":[]}\n\n',
+              ),
             );
             controller.enqueue(enc.encode("data: [DONE]\n\n"));
             controller.close();
@@ -266,6 +273,8 @@ test("proxyToOpenai instruments SSE and emits first_token_ms", async () => {
   assert.equal(response.status, 200);
   const text = await response.text();
   assert.match(text, /chatcmpl-sse/);
+  assert.match(text, /"model":"db-openai\/gateway-alias"/);
+  assert.equal(text.includes('"model":"gpt-5.4-mini"'), false);
 
   await emitDone;
   assert.ok(emitted);

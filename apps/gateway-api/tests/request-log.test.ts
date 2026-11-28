@@ -533,6 +533,83 @@ test("instrumentUpstreamResponse captures SSE transcript and first_token_ms", as
   assert.ok(capture.durationMs >= 0);
 });
 
+test("instrumentUpstreamResponse rewrites JSON model to requested alias", async () => {
+  const response = await instrumentUpstreamResponse(
+    new Response(
+      JSON.stringify({
+        id: "chatcmpl-json",
+        model: "gpt-5.4-mini",
+        choices: [],
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "content-length": "64",
+        },
+      },
+    ),
+    {
+      isStream: false,
+      startedAtMs: Date.now(),
+      requestedModelAlias: "openai/gpt-5.4-mini",
+      onComplete: () => {},
+    },
+  );
+
+  assert.deepEqual(await response.json(), {
+    id: "chatcmpl-json",
+    model: "openai/gpt-5.4-mini",
+    choices: [],
+  });
+  assert.notEqual(response.headers.get("content-length"), "64");
+});
+
+test("instrumentUpstreamResponse rewrites SSE model to requested alias", async () => {
+  let capture:
+    | import("../src/request-log/index.js").InstrumentedResponseCapture
+    | undefined;
+  let resolveCapture: () => void;
+  const captureDone = new Promise<void>((resolve) => {
+    resolveCapture = resolve;
+  });
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const enc = new TextEncoder();
+      controller.enqueue(
+        enc.encode('data: {"id":"chatcmpl-stream","model":"gpt-5.4-mini"}\n\n'),
+      );
+      controller.enqueue(enc.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+
+  const response = await instrumentUpstreamResponse(
+    new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    }),
+    {
+      isStream: true,
+      startedAtMs: Date.now(),
+      requestedModelAlias: "openai/gpt-5.4-mini",
+      onComplete: (c) => {
+        capture = c;
+        resolveCapture();
+      },
+    },
+  );
+
+  const clientText = await response.text();
+  assert.match(clientText, /"model":"openai\/gpt-5.4-mini"/);
+  assert.equal(clientText.includes('"model":"gpt-5.4-mini"'), false);
+
+  await captureDone;
+  assert.ok(capture);
+  assert.match(capture.responseStreamText ?? "", /"model":"openai\/gpt-5.4-mini"/);
+});
+
 test("instrumentUpstreamResponse captures JSON error type/message", async () => {
   let capture:
     | import("../src/request-log/index.js").InstrumentedResponseCapture
