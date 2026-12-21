@@ -21,17 +21,24 @@ type FormSubmitEvent = Parameters<
 export function SignInForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [error, setError] = useState<string | null>(null);
+  const oauthMessage = oauthErrorMessage(searchParams.get("error"));
+  const [error, setError] = useState<string | null>(oauthMessage);
+  const [seenOauthMessage, setSeenOauthMessage] = useState(oauthMessage);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const nextPath = safeReturnPath(searchParams.get("next"));
 
+  // Keep the OAuth error after the query param is stripped from the URL.
+  if (oauthMessage !== seenOauthMessage) {
+    setSeenOauthMessage(oauthMessage);
+    if (oauthMessage) {
+      setError(oauthMessage);
+    }
+  }
+
   // Surface OAuth callback failures (e.g. account_not_linked) returned as ?error=
   useEffect(() => {
-    const message = oauthErrorMessage(searchParams.get("error"));
-    if (!message) return;
-
-    setError(message);
+    if (!searchParams.get("error")) return;
 
     const params = new URLSearchParams(searchParams.toString());
     params.delete("error");
