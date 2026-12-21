@@ -112,6 +112,9 @@ export const auth = betterAuth({
     ipAddress: {
       ipAddressHeaders: ["x-forwarded-for", "x-real-ip"],
     },
+    database: {
+      joins: true,
+    },
   },
   databaseHooks: {
     user: {
@@ -157,7 +160,6 @@ export const auth = betterAuth({
     errorURL: "/sign-in",
   },
   trustedOrigins: resolveTrustedOrigins(),
-  experimental: { joins: true },
   plugins: [
     nextCookies(),
     organization({
